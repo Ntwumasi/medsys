@@ -1636,6 +1636,41 @@ export const getPendingVerificationQueue = async (
 };
 
 // Imaging Orders
+// A lab test typed into the Imaging tab becomes an imaging order: the lab never
+// sees it and the invoice reads "Imaging: fbc [PRICE PENDING]". This happened on
+// 2026-12-05 (10 labs on one visit) after the doctor's order panel stayed on the
+// Imaging tab from an ECG on the previous patient. Returns the lab catalog test
+// a name clearly refers to, or null when it is (or could be) an imaging study.
+const IMAGING_WORDS = /\b(x-?ray|xr|cxr|usg|u\/?s|ultra\s*sound|sonograph\w*|scan|ct|cect|mri|mra|ecg|ekg|echo\w*|doppler|mammo\w*|fluoro\w*|angio\w*|hsg|ivu|ivp|barium|dexa|pet|radiograph\w*|tomograph\w*)\b/i;
+export async function findLabTestForImagingName(
+  name: string | null | undefined
+): Promise<{ test_name: string; test_code: string } | null> {
+  const n = (name || '').trim();
+  if (n.length < 2 || IMAGING_WORDS.test(n)) return null;
+  try {
+    const imaging = await pool.query(
+      `SELECT 1 FROM charge_master WHERE category = 'imaging' AND is_active = true AND LOWER(service_name) = LOWER($1) LIMIT 1`,
+      [n]
+    );
+    if (imaging.rows.length > 0) return null;
+    // Only confident matches (code, synonym, exact/normalised name) — never the
+    // fuzzy word-overlap step, so a real imaging study isn't blocked.
+    const { match, matchType } = await resolveLabCatalogItem(null, n);
+    if (!match || (matchType !== 'name' && matchType !== 'code')) return null;
+    return { test_name: match.test_name, test_code: match.test_code };
+  } catch (e) {
+    console.error('findLabTestForImagingName failed (allowing order):', e);
+    return null;
+  }
+}
+
+// GET /orders/imaging/lab-check?name=fbc — lets the order screen warn the
+// moment a lab test is added to the Imaging list.
+export const checkImagingNameIsLab = async (req: Request, res: Response): Promise<void> => {
+  const lab_test = await findLabTestForImagingName(String(req.query.name || ''));
+  res.json({ lab_test });
+};
+
 // Shared helper: add an imaging study as a line item on the encounter's invoice.
 // Idempotent per ORDER, so it can safely run both when a provider orders the
 // study (bill immediately) and again on completion — while a repeat of the same
@@ -1787,6 +1822,20 @@ export const createImagingOrder = async (req: Request, res: Response): Promise<v
 
     // Support both imaging_type (doctor) and study_type (nurse form)
     const studyType = imaging_type || study_type;
+
+    // A lab test sent as an imaging order is refused (unless the caller has
+    // confirmed it really is imaging) — see findLabTestForImagingName.
+    if (!req.body.confirm_not_lab) {
+      const labTest = await findLabTestForImagingName(studyType);
+      if (labTest) {
+        res.status(422).json({
+          error: `"${studyType}" is a lab test (${labTest.test_name}). Order it under Lab, not Imaging.`,
+          code: 'LOOKS_LIKE_LAB',
+          lab_test: labTest,
+        });
+        return;
+      }
+    }
 
     // Prevent duplicate: same imaging type + body part for the same encounter.
     // Scheduled orders are exempt.

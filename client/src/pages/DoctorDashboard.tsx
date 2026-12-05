@@ -191,7 +191,7 @@ const DoctorDashboard: React.FC = () => {
   const [pendingLabOrders, setPendingLabOrders] = useState<Array<{test_name: string, test_code?: string, priority: string, notes?: string, scheduled_time?: string, frequency?: string, occurrences?: number, customFrequency?: string}>>([]);
   // Guards against a double-click / double-submit creating duplicate orders.
   const [submittingOrders, setSubmittingOrders] = useState(false);
-  const [pendingImagingOrders, setPendingImagingOrders] = useState<Array<{imaging_type: string, body_part: string, priority: string, notes?: string}>>([]);
+  const [pendingImagingOrders, setPendingImagingOrders] = useState<Array<{imaging_type: string, body_part: string, priority: string, notes?: string, confirm_not_lab?: boolean}>>([]);
   const [pendingPharmacyOrders, setPendingPharmacyOrders] = useState<Array<{medication_name: string, dosage: string, frequency: string, route: string, quantity: string, refills: string, days_supply: string, is_long_term: boolean, priority: string, notes?: string, inventory_id?: number, selling_price?: number, quantity_on_hand?: number, allow_duplicate?: boolean}>>([]);
 
   // Current order being added
@@ -237,6 +237,10 @@ const DoctorDashboard: React.FC = () => {
   const [encounterPharmacyOrders, setEncounterPharmacyOrders] = useState<PharmacyOrder[]>([]);
   const [resultsTab, setResultsTab] = useState<'lab' | 'imaging' | 'pharmacy'>('lab');
   const [ordersTab, setOrdersTab] = useState<'actions' | 'lab' | 'imaging' | 'pharmacy'>('lab');
+  // Start every patient on the Lab tab. The tab used to carry over, so after an
+  // ECG on one patient the next patient's labs went in as imaging orders.
+  const ordersTabEncounterId = selectedEncounter?.id ?? null;
+  useEffect(() => { setOrdersTab('lab'); }, [ordersTabEncounterId]);
 
   // Doctor Alerts state
   const [labAlerts, setLabAlerts] = useState<DoctorAlert[]>([]);
@@ -881,7 +885,38 @@ const DoctorDashboard: React.FC = () => {
       });
       if (!proceed) return;
     }
-    setPendingImagingOrders([...pendingImagingOrders, currentImagingOrder]);
+    // A lab test typed here would go to the imaging department, never the lab
+    // (2026-12-05: ten labs entered on the Imaging tab). Offer to move it.
+    let confirmNotLab = false;
+    try {
+      const { data } = await apiClient.get('/orders/imaging/lab-check', { params: { name: currentImagingOrder.imaging_type.trim() } });
+      const labTest = data?.lab_test as { test_name: string; test_code: string } | null;
+      if (labTest) {
+        const moveToLab = await confirmDialog({
+          title: 'This is a lab test',
+          message: `"${currentImagingOrder.imaging_type.trim()}" is a lab test (${labTest.test_name}), not imaging. Imaging orders never reach the lab. Move it to Lab orders?`,
+          variant: 'warning',
+          confirmLabel: 'Move to Lab orders',
+          cancelLabel: 'No, it really is imaging',
+        });
+        if (moveToLab) {
+          setPendingLabOrders(prev => [...prev, {
+            test_name: labTest.test_name,
+            test_code: labTest.test_code,
+            priority: currentImagingOrder.priority,
+            notes: currentImagingOrder.notes || undefined,
+          }]);
+          setCurrentImagingOrder({imaging_type: '', body_part: '', priority: 'routine', notes: ''});
+          setOrdersTab('lab');
+          showToast(`${labTest.test_name} added to Lab orders`, 'success');
+          return;
+        }
+        confirmNotLab = true;
+      }
+    } catch {
+      // The check is advisory — the server refuses a lab test on submit anyway.
+    }
+    setPendingImagingOrders([...pendingImagingOrders, { ...currentImagingOrder, ...(confirmNotLab ? { confirm_not_lab: true } : {}) }]);
     setCurrentImagingOrder({imaging_type: '', body_part: '', priority: 'routine', notes: ''});
   };
 

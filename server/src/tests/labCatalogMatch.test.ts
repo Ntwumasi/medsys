@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import pool from '../database/db';
-import { resolveLabCatalogItem, resolveLabCatalogItems } from '../controllers/ordersController';
+import { resolveLabCatalogItem, resolveLabCatalogItems, findLabTestForImagingName } from '../controllers/ordersController';
 
 /**
  * Doctors type lab names freehand. The resolver must never silently bill a
@@ -181,5 +181,45 @@ describe('everyday names doctors type (no AI needed)', () => {
   it('leaves "retroscreen" for a person to price (HIV test is GHS 100 or 300)', async () => {
     const r = await resolveLabCatalogItem(null, 'Retroscreen');
     expect(r.match).toBeNull();
+  });
+});
+
+/**
+ * 2026-12-05: a doctor's order panel stayed on the Imaging tab and ten lab tests
+ * were saved as imaging orders — the lab never saw them. Lab names are refused
+ * as imaging; real studies must never be.
+ */
+describe('findLabTestForImagingName', () => {
+  const IMAGING_CHARGES = ['Abdominal Ultrasound', 'KUB'];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCatalogQueries();
+    const catalogImpl = vi.mocked(pool.query).getMockImplementation()!;
+    vi.mocked(pool.query).mockImplementation((async (sql: string, params?: any[]) => {
+      if (sql.includes('charge_master')) {
+        return { rows: IMAGING_CHARGES.filter((n) => n.toLowerCase() === String(params?.[0]).toLowerCase()).map(() => ({ '?column?': 1 })) };
+      }
+      return (catalogImpl as any)(sql, params);
+    }) as any);
+  });
+
+  it.each([
+    ['urine r/e', 'R204'],
+    ['RBS', 'RBS'],
+    ['malaria thick and thin', 'P358'],
+  ])('flags lab test %s', async (name, code) => {
+    expect((await findLabTestForImagingName(name))?.test_code).toBe(code);
+  });
+
+  it.each(['Chest X-ray', 'pelvic usg', '12 lead ecg', 'Echo', 'CT head', 'MRI brain', 'obstetric scan', 'KUB', 'Abdominal Ultrasound', ''])(
+    'allows imaging study %s',
+    async (name) => {
+      expect(await findLabTestForImagingName(name)).toBeNull();
+    }
+  );
+
+  it('does not flag on a fuzzy word overlap alone', async () => {
+    // "urine" alone would only fuzzily overlap several urine tests.
+    expect(await findLabTestForImagingName('bladder urine flow study')).toBeNull();
   });
 });
