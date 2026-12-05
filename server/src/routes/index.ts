@@ -114,6 +114,7 @@ import {
   rejectLabResult,
   getPendingVerificationQueue,
   createImagingOrder,
+  checkImagingNameIsLab,
   getImagingOrders,
   updateImagingOrder,
   createPharmacyOrder,
@@ -753,6 +754,7 @@ router.post('/orders/lab/:id/delete-result', authenticateToken, authorizeRoles('
 router.get('/orders/lab/:id/audit', authenticateToken, authorizeRoles('lab', 'doctor', 'nurse', 'admin'), getLabResultAudit);
 
 // Orders routes - Imaging (nurses can create for verbal orders)
+router.get('/orders/imaging/lab-check', authenticateToken, authorizeRoles('doctor', 'nurse', 'imaging'), checkImagingNameIsLab);
 router.post('/orders/imaging', authenticateToken, authorizeRoles('doctor', 'nurse', 'imaging'), createImagingOrder);
 router.get('/orders/imaging', authenticateToken, authorizeRoles(...CLINICAL_STAFF, 'patient'), enforcePatientOwnership, getImagingOrders);
 // Imaging staff update; doctors may only cancel (enforced in the controller).
